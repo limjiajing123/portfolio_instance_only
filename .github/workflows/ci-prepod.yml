@@ -100,14 +100,14 @@ jobs:
         if: always()
         run: docker compose -f docker-compose.preprod.yml down
 
-      # 9. Trigger deploy workflow if preprod passes
-      - name: Trigger Deploy Workflow
-        if: ${{ success() }}
-        uses: benc-uk/workflow-dispatch@v1
-        with:
-          workflow: "deploy.yml"
-          ref: main
-          token: ${{ secrets.GH_PAT }}
+      # # 9. Trigger deploy workflow if preprod passes
+      # - name: Trigger Deploy Workflow
+      #   if: ${{ success() }}
+      #   uses: benc-uk/workflow-dispatch@v1
+      #   with:
+      #     workflow: "deploy.yml"
+      #     ref: main
+      #     token: ${{ secrets.GH_PAT }}
 
       # 10. Notify Discord
       - name: Notify Discord
