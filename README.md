@@ -1,6 +1,6 @@
 # AI-Powered Portfolio Chatbot
 
-> Full-stack AI engineering project demonstrating Model Context Protocol (MCP), a production RAG pipeline, LiteLLM gateway, LangFuse observability, and automated CI/CD on AWS EC2.
+> Full-stack AI engineering project demonstrating Model Context Protocol (MCP), a production RAG pipeline, LiteLLM gateway, LangFuse observability, and automated CI/CD. Containerized and deployed on a self-managed Vultr VPS (migrated from AWS EC2 with zero downtime).
 
 **Live site:** [limjiajing.com](https://www.limjiajing.com) · **Author:** [Lim Jia Jing](https://www.linkedin.com/in/limjiajing123)
 
@@ -45,7 +45,7 @@ RAG semantic search tool
       ├──▶ BM25 (local keyword search)
       └──▶ Cohere rerank (cross-encoder reranking)
 
-All services containerized · AWS EC2 · GitHub Actions CI/CD
+All services containerized · Vultr VPS · Cloudflare DNS · GitHub Actions CI/CD
 ```
 
 ---
@@ -128,7 +128,7 @@ Returned to Gemini for answer generation
 
 ### Why hosted services (Cohere + Pinecone)?
 
-The pipeline uses hosted APIs rather than local ML models. This is a deliberate resource decision — the production EC2 instance is a 1GB free-tier box already running five containers, with limited free RAM. Local embedding and reranking models would need ~250MB that isn't available. Hosting them externally keeps the chatbot deployable while demonstrating the same architecture.
+The pipeline uses hosted APIs rather than local ML models. This is a deliberate resource decision — the production server is a 1GB Vultr VPS already running five containers, with limited free RAM. Local embedding and reranking models would need ~250MB that isn't available. Hosting them externally keeps the chatbot deployable while demonstrating the same architecture.
 
 ### Retrieval evaluation
 
@@ -177,8 +177,10 @@ Each stage measurably improved retrieval. Hybrid search caught exact-match queri
 | Cache | Redis | Response caching (~40% latency improvement) |
 | Observability | LangFuse | Token usage, latency, cost, error tracking |
 | Containers | Docker, Docker Compose | All services containerized |
-| Registry | AWS ECR | Container image storage |
-| Hosting | AWS EC2 | Production deployment |
+| Registry | GitHub Container Registry (GHCR) | Private container image storage |
+| Hosting | Vultr Cloud Compute (VPS) | Production deployment |
+| DNS | Cloudflare (DNS-only) | Domain name management |
+| SSL | Let's Encrypt + Certbot | Auto-renewing HTTPS certificates |
 | CI/CD | GitHub Actions | Automated testing and deployment |
 | Reverse Proxy | Nginx | HTTPS, routing |
 | Alerts | Discord Webhooks | API error notifications with cooldown |
@@ -211,16 +213,16 @@ Push to preproduction branch
 └──────────────────────────────────┘
           │ all pass
           ▼
-   Merge to main branch
+   Merge / push to main branch
           │
           ▼
 ┌──────────────────────────────────┐
 │       Deploy Workflow            │
 │  • Build Docker images           │
-│  • Push to AWS ECR               │
-│  • SSH into EC2                  │
-│  • Run deploy.sh                 │
-│  • Pull and restart containers   │
+│  • Push to GitHub Container Reg.  │
+│  • SSH into Vultr VPS            │
+│  • git pull + docker compose pull │
+│  • Restart containers            │
 └──────────────────────────────────┘
           │
           ▼
@@ -288,11 +290,12 @@ portfolio_instance_only/
 │
 ├── .github/workflows/
 │   ├── preprod.yml               # CI: test pipeline
-│   └── deploy.yml                # CD: deploy to EC2
+│   └── deploy.yml                # CD: build → GHCR → SSH deploy to Vultr
 │
+├── docker-compose.yml            # Full production stack (5 services; builds from source / pulls GHCR)
 ├── docker-compose.preprod.yml    # Preprod test environment
 ├── litellm_config.example.yaml   # LiteLLM config template
-└── deploy.sh                     # EC2 deployment script
+└── deploy.sh                     # Legacy AWS EC2 deploy script (superseded by compose + CI)
 ```
 
 ---
@@ -392,11 +395,20 @@ Source content is phrased the way answers are phrased, not as resume entries —
 The same question asked twice does not need two LLM calls. Redis caches responses with a 1-hour TTL, reducing API costs and improving response latency by approximately 40%.
 
 ### Why not ECS or EKS for production?
-Intentional choice to learn deployment fundamentals. Understanding what managed services abstract away makes you a better engineer. The manual deploy script approach teaches EC2, ECR, networking, and container orchestration directly. ECS was explored during earlier phases of the project.
+Intentional choice to learn deployment fundamentals. Understanding what managed services abstract away makes you a better engineer. The self-managed VPS approach — Docker Compose on a Linux box, host Nginx, Let's Encrypt, and a CI pipeline that SSHes in to deploy — teaches networking, SSL, container orchestration, and deployment directly. Managed platforms (ECS) were explored during earlier phases of the project.
+
+### Why migrate from AWS to Vultr?
+Once the AWS free tier lapsed, the EC2 + Elastic IP + ECR + Route 53 stack ran ~$18–24/month for a personal project. I migrated the entire five-container stack to a $5/month Vultr VPS with **zero downtime**:
+- **Registry:** AWS ECR → GitHub Container Registry (GHCR), building images in CI instead of on the 1GB box (which can't build the React bundle without running out of memory)
+- **DNS:** Route 53 → Cloudflare (DNS-only / grey-cloud), leaving the on-box Let's Encrypt cert untouched
+- **SSL:** copied the existing Let's Encrypt certs across before cutover, so HTTPS had zero re-issue and zero downtime
+- **Deploy:** replaced ECR pulls + a hand-rolled `deploy.sh` with a single Docker Compose stack and a CI pipeline that SSHes in to `git pull` and restart
+
+AWS kept serving throughout; DNS was cut over only after verifying the new box end-to-end, with the old A record kept as an instant rollback.
 
 ---
 
-## Hardest bug fixed
+## Hardest bugs fixed
 
 **MCP SDK ESM/CommonJS incompatibility — `ERR_REQUIRE_ASYNC_MODULE`**
 
@@ -406,6 +418,22 @@ Fix: switched from `require()` to dynamic `await import()` inside the MCP client
 
 **Lesson:** Error messages from module loaders are often symptoms, not root causes. Always check SDK changelogs when upgrading. Pin exact versions in production.
 
+**Dependency drift on rebuild — `ImportError: cannot import name 'eval_type_backport'`**
+
+Surfaced during the Vultr migration. The MCP server's `requirements.txt` pinned `mcp` and `langchain` but left `pydantic` and several transitive dependencies unpinned. The original image happened to resolve `pydantic 2.13.4`; a fresh CI rebuild months later pulled a newer `pydantic` that had moved the internal symbol `mcp 1.9.0` imports — crash-looping the container on startup. The old AWS image kept working only because its dependencies were frozen at build time.
+
+Fix: captured the exact working versions from the still-running container (`pip freeze`) and committed a fully-pinned lockfile.
+
+**Lesson:** pin *everything* for reproducible builds. "Works in my current image" is not the same as "builds identically tomorrow."
+
+**Preview model emitting `tool_code` instead of structured tool calls**
+
+Also surfaced during migration. After re-enabling the 10th MCP tool, the chatbot leaked ```tool_code blocks instead of calling tools — but only on a fresh build, not the older deployed image. The preview model (`gemini-3.1-flash-lite-preview`) reacted to the larger tool set by *describing* calls as Python-style text rather than emitting structured `tool_calls`, which LiteLLM then passed straight through. Isolating it meant ruling out schema issues, caching, and model fallback by comparing a never-before-asked (uncached) question against the old deployment.
+
+Fix: a small parser in the backend that recovers a `tool_code` text block into a structured tool call, so the tool loop still fires — making the integration robust to the model's quirk.
+
+**Lesson:** preview/lite models have rough edges; make the orchestration layer tolerant rather than assuming clean structured output.
+
 ---
 
 ## What I'd build next
@@ -414,7 +442,8 @@ Fix: switched from `require()` to dynamic `await import()` inside the MCP client
 - **Latency instrumentation** — measure each stage, then optimize the actual bottleneck
 - **LangFuse evals** — automated scoring of response quality (LLM-as-judge), not just logging
 - **Cache key normalization** — catch more cache hits by normalizing query phrasing
-- **ECS migration** — move from manual deploy script to AWS ECS for automatic scaling and health management
+- **Blue-green deploys** — deploy to a parallel container set and switch only after health checks pass, for truly zero-downtime releases
+- **Cloudflare proxy + origin certs** — enable CDN caching and DDoS protection, hiding the origin IP
 
 ---
 
