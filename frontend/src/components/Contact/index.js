@@ -3,6 +3,7 @@ import styled from 'styled-components'
 import { useRef } from 'react';
 import emailjs from '@emailjs/browser';
 import { Snackbar, Alert } from '@mui/material';
+import { Bio } from '../../data/constants';
 
 const Container = styled.div`
 display: flex;
@@ -161,6 +162,7 @@ const Contact = () => {
 
   //hooks
   const [open, setOpen] = React.useState(false);         // ✅ Snackbar state
+  const [sendFailed, setSendFailed] = React.useState(false); // Snackbar shows error instead of success
   const [isSending, setIsSending] = React.useState(false); // ✅ Spinner state
   const [isSent, setIsSent] = React.useState(false);       // ✅ Sent! state  
   const form = useRef();
@@ -171,6 +173,7 @@ const Contact = () => {
 
     emailjs.sendForm('service_bxbf90g', 'template_f3evmaf', form.current, 'LH06EkSS-wUSB1kg6')
       .then((result) => {
+        setSendFailed(false);
         setOpen(true);
         setIsSending(false); // ✅ Stop spinner
         setIsSent(true);     // ✅ Show "Sent!"
@@ -182,8 +185,11 @@ const Contact = () => {
           setIsSent(false);
         }, 3000);
       }, (error) => {
-        console.log(error.text);
-        setIsSending(false); // ✅ Reset if failed too
+        // Keep the form contents so the visitor doesn't lose their message.
+        console.error('EmailJS send failed:', error?.status, error?.text);
+        setIsSending(false);
+        setSendFailed(true);
+        setOpen(true);
       });
   }
   
@@ -216,12 +222,19 @@ const Contact = () => {
         </ContactForm>
         <Snackbar
             open={open}
-            autoHideDuration={6000}
+            autoHideDuration={sendFailed ? 10000 : 6000}
             onClose={() => setOpen(false)}
           anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
           >
-        <Alert onClose={() => setOpen(false)} severity="success" sx={{ width: '100%' }}>
-          Email sent successfully!
+        <Alert onClose={() => setOpen(false)} severity={sendFailed ? 'error' : 'success'} sx={{ width: '100%' }}>
+          {sendFailed ? (
+            <>
+              Sorry, your message couldn't be sent. Please try again later, or reach me on{' '}
+              <a href={Bio.linkedin} target="_blank" rel="noopener noreferrer">LinkedIn</a>.
+            </>
+          ) : (
+            'Email sent successfully!'
+          )}
         </Alert>
 </Snackbar>
       </Wrapper>
