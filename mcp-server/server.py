@@ -320,12 +320,7 @@ def search_portfolio(query: str) -> str:
         return json.dumps({"message": f"No results found for '{query}'"})
     return json.dumps(results, indent=2)
 
-
-# Temporarily disabled during migration: this 10th tool makes
-# gemini-3.1-flash-lite-preview emit `tool_code` text instead of
-# structured tool calls, which breaks ALL tool calling. Re-enable
-# once the format is handled (model swap or a tool_code parser).
-# @mcp.tool()
+@mcp.tool()
 def search_portfolio_semantic(query: str) -> str:
     """
     Semantic search across all portfolio content using a RAG pipeline

@@ -1,165 +1,83 @@
-name: Build and Deploy to EC2
+name: Build and Deploy to Vultr
 
 on:
-#   push:
-#     branches:
-#       - main
+  push:
+    branches:
+      - main
   workflow_dispatch:
-    inputs:
-      deploy:
-        description: 'Trigger Deploy Workflow'
-        required: true
-        default: 'true'
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
-  deploy:
+  build-and-deploy:
     runs-on: ubuntu-latest
-
     steps:
-      # === Step 0: Skip if this run was triggered by the previous merge commit ===
-      - name: Skip duplicate CI runs
-        if: ${{ github.actor == 'github-actions[bot]' }}
-        run: |
-          echo "Skipping duplicate run triggered by GitHub Actions bot."
-          exit 0
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      # === Step 1: Checkout the main branch with full history ===
-      - name: Checkout main branch
-        uses: actions/checkout@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
         with:
-          ref: main
-          fetch-depth: 0   # ✅ Fetch full commit history for merging
-          token: ${{ secrets.GH_PAT }}  # Personal Access Token (Classic) with repo permissions
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      # === Step 2: Fetch preproduction branch ===
-      - name: Fetch preproduction branch
-        run: |
-          git fetch origin preproduction
-
-      # === Step 3: Merge preproduction into main ===
-      - name: Merge preproduction into main
-        run: |
-          git config user.name "github-actions"
-          git config user.email "github-actions@github.com"
-          git merge origin/preproduction --no-ff -m "Auto-merge preproduction → main [skip ci]"
-
-      # === Step 4: Push merged changes back to GitHub ===
-      - name: Push updated main branch
-        env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-        run: |
-          git push https://x-access-token:${GH_PAT}@github.com/${{ github.repository }} main
-
-      # === Step 5: Configure AWS credentials ===
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v2
+      - name: Build and push backend
+        uses: docker/build-push-action@v6
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ap-southeast-1
+          context: ./backend
+          push: true
+          tags: ghcr.io/limjiajing123/portfolio-backend:latest
 
-      # === Step 6: Login to ECR ===
-      - name: Login to Amazon ECR
-        run: |
-          aws ecr get-login-password --region ap-southeast-1 \
-            | docker login --username AWS --password-stdin ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.ap-southeast-1.amazonaws.com
-
-      # === Step 7: Build & push backend image ===
-      - name: Build and Push Backend Docker Image
-        run: |
-          docker build -t portfolio-backend ./backend
-          docker tag portfolio-backend:latest ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.ap-southeast-1.amazonaws.com/instancebackend:latest
-          docker push ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.ap-southeast-1.amazonaws.com/instancebackend:latest
-
-      # === Step 8: Build & push frontend image ===
-      - name: Build and Push Frontend Docker Image
-        run: |
-          docker build -t portfolio-frontend ./frontend
-          docker tag portfolio-frontend:latest ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.ap-southeast-1.amazonaws.com/instancefrontend:latest
-          docker push ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.ap-southeast-1.amazonaws.com/instancefrontend:latest
-      
-      # === Step 9: Build & push MCP Docker Image ===
-      - name: Build and Push MCP Docker Image
-        run: |
-          docker build -t portfolio-mcp ./mcp-server
-          docker tag portfolio-mcp:latest ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.ap-southeast-1.amazonaws.com/portfoliomcp:latest
-          docker push ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.ap-southeast-1.amazonaws.com/portfoliomcp:latest
-
-      # === Step 10: SSH into EC2 & deploy ===
-      - name: SSH Deploy
-        uses: appleboy/ssh-action@v0.1.7
+      - name: Build and push frontend
+        uses: docker/build-push-action@v6
         with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ubuntu
-          key: ${{ secrets.EC2_SSH_KEY }}
+          context: ./frontend
+          push: true
+          tags: ghcr.io/limjiajing123/portfolio-frontend:latest
+
+      - name: Build and push mcp-server
+        uses: docker/build-push-action@v6
+        with:
+          context: ./mcp-server
+          push: true
+          tags: ghcr.io/limjiajing123/portfolio-mcp:latest
+
+      - name: Deploy on Vultr via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VULTR_HOST }}
+          username: root
+          key: ${{ secrets.VULTR_SSH_KEY }}
           script: |
-            chmod +x ~/deploy.sh
-            ~/deploy.sh
+            cd ~/portfolio_instance_only
+            git pull origin main
+            docker compose pull
+            docker compose up -d
+            docker image prune -f
 
-      # === Step 11: Verify frontend health ===
-      - name: Verify Frontend is live
+      - name: Verify site is live
         run: |
-          for i in {1..15}; do
+          for i in {1..18}; do
             if curl -s --fail https://limjiajing.com > /dev/null; then
-              echo "Frontend is live!"
-              exit 0
+              echo "Site is live!"; exit 0
             fi
-            echo "Waiting for frontend..."
-            sleep 5
+            echo "waiting for site..."; sleep 5
           done
-          echo "Frontend failed to come online!"
-          exit 1
+          echo "Site failed to come online!"; exit 1
 
-      # === Step 12: Verify backend health ===
-      - name: Verify Backend is live
-        run: |
-          for i in {1..15}; do
-            if curl -s --fail https://limjiajing.com/health > /dev/null; then
-              echo "Backend is live!"
-              exit 0
-            fi
-            echo "Waiting for backend..."
-            sleep 5
-          done
-          echo "Backend failed to come online!"
-          exit 1
-        
-      # === Step 13: Notify Discord with Embed ===
       - name: Notify Discord
         if: always()
         run: |
           if [ "${{ job.status }}" = "success" ]; then
-            COLOR=3066993  # green
-            STATUS="✅ Deployment succeeded!"
+            COLOR=3066993; STATUS="✅ Vultr deploy succeeded!"
           else
-            COLOR=15158332 # red
-            STATUS="❌ Deployment failed!"
+            COLOR=15158332; STATUS="❌ Vultr deploy failed!"
           fi
-
-          PAYLOAD=$(jq -n \
-            --arg status "$STATUS" \
-            --arg repo "${{ github.repository }}" \
-            --arg branch "${{ github.ref_name }}" \
-            --arg actor "${{ github.actor }}" \
-            --arg run_id "${{ github.run_id }}" \
+          PAYLOAD=$(jq -n --arg status "$STATUS" --arg repo "${{ github.repository }}" \
             --arg run_url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             --argjson color "$COLOR" \
-            '{
-              "embeds": [{
-                "title": $status,
-                "color": $color,
-                "fields": [
-                  {"name": "Repository", "value": $repo, "inline": true},
-                  {"name": "Branch", "value": $branch, "inline": true},
-                  {"name": "Triggered by", "value": $actor, "inline": true},
-                  {"name": "Workflow Run", "value": $run_url, "inline": false}
-                ],
-                "footer": {"text": "GitHub Actions • Deploy Workflow"}
-              }]
-            }'
-          )
-
-          curl -H "Content-Type: application/json" \
-               -X POST \
-               -d "$PAYLOAD" \
-               ${{ secrets.DISCORD_WEBHOOK_URL }}
+            '{embeds:[{title:$status,color:$color,fields:[{name:"Repository",value:$repo,inline:true},{name:"Run",value:$run_url,inline:false}],footer:{text:"GitHub Actions • Vultr Deploy"}}]}')
+          curl -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "${{ secrets.DISCORD_WEBHOOK_URL }}" || true
